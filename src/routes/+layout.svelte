@@ -66,7 +66,7 @@
 	import '../app.css';
 	import 'tippy.js/dist/tippy.css';
 
-	import { getBackendConfig, getModels, getVersion } from '$lib/apis';
+	import { getBackendConfig, getModels, getVersion, isAuthProxyRedirect } from '$lib/apis';
 	import { getSessionUser, updateUserTimezone, userSignOut } from '$lib/apis/auths';
 	import { getAllTags } from '$lib/apis/chats';
 	import { isTemporaryChatId } from '$lib/utils/chatId';
@@ -154,6 +154,7 @@
 	let stopActivity = () => {};
 	let tokenTimer = null;
 	let isAuthRedirectInProgress = false;
+	let isAuthProxyRedirecting = false;
 
 	let showRefresh = false;
 
@@ -842,6 +843,15 @@
 		}
 	};
 
+	const redirectToAuthProxy = () => {
+		if (isAuthProxyRedirecting) {
+			return;
+		}
+
+		isAuthProxyRedirecting = true;
+		window.location.href = `${WEBUI_BASE_URL}/api/reauth`;
+	};
+
 	const clearExpiredSession = async () => {
 		if (isAuthRedirectInProgress) {
 			return;
@@ -1025,6 +1035,24 @@
 				return send();
 			}
 			return response;
+		};
+
+		const sessionFetch = window.fetch;
+		window.fetch = async (input, init) => {
+			try {
+				return await sessionFetch(input, init);
+			} catch (error) {
+				if (
+					isAuthProxyRedirecting ||
+					(error instanceof TypeError &&
+						isBackendFetch(input) &&
+						(await isAuthProxyRedirect(originalFetch)))
+				) {
+					redirectToAuthProxy();
+					return new Promise(() => {});
+				}
+				throw error;
+			}
 		};
 
 		window.addEventListener('message', windowMessageEventHandler);
@@ -1227,9 +1255,7 @@
 			console.log('Backend config:', backendConfig);
 		} catch (error) {
 			if (error?.authRedirect) {
-				// Forward-auth proxy is redirecting to an external login page.
-				// Full-page navigation lets the browser follow the redirect natively.
-				window.location.href = '/';
+				redirectToAuthProxy();
 				return;
 			}
 			console.error('Error loading backend config:', error);
